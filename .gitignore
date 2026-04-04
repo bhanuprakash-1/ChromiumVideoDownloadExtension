@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.crx
+*.pem
+*.zip
+.env
+.DS_Store
+Thumbs.db
+.playwright-mcp/
+page-state.png

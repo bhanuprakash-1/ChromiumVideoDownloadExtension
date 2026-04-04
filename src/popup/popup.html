@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Video Downloader</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div id="app">
+    <header class="header">
+      <div class="header-title">
+        <svg class="header-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+          <polygon points="5 3 19 12 5 21 5 3"></polygon>
+        </svg>
+        <h1>Video Downloader</h1>
+      </div>
+      <button id="btn-refresh" class="btn-icon" title="Refresh">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M23 4v6h-6"></path>
+          <path d="M1 20v-6h6"></path>
+          <path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"></path>
+        </svg>
+      </button>
+    </header>
+
+    <div id="loading" class="state-container">
+      <div class="spinner"></div>
+      <p>Scanning for videos…</p>
+    </div>
+
+    <div id="empty" class="state-container" style="display: none;">
+      <svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="#999" stroke-width="1.5">
+        <rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"></rect>
+        <line x1="7" y1="2" x2="7" y2="22"></line>
+        <line x1="17" y1="2" x2="17" y2="22"></line>
+        <line x1="2" y1="12" x2="22" y2="12"></line>
+        <line x1="2" y1="7" x2="7" y2="7"></line>
+        <line x1="2" y1="17" x2="7" y2="17"></line>
+        <line x1="17" y1="7" x2="22" y2="7"></line>
+        <line x1="17" y1="17" x2="22" y2="17"></line>
+      </svg>
+      <p class="empty-title">No videos found</p>
+      <p class="empty-subtitle">Try playing a video on the page first</p>
+    </div>
+
+    <div id="video-list" class="video-list" style="display: none;"></div>
+
+    <div id="actions" class="actions" style="display: none;">
+      <button id="btn-download-all" class="btn-primary">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"></path>
+          <polyline points="7 10 12 15 17 10"></polyline>
+          <line x1="12" y1="15" x2="12" y2="3"></line>
+        </svg>
+        Download All
+      </button>
+      <span id="video-count" class="video-count"></span>
+    </div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
