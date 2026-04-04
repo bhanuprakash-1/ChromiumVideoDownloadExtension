@@ -214,6 +214,25 @@ function createVideoCard(video: DetectedVideo): HTMLDivElement {
 
     btnContainer.appendChild(btnQuick);
     btnContainer.appendChild(btnFull);
+  } else if (video.sourceType === VideoSourceType.EMBEDDED) {
+    // Embedded videos (YouTube, Vimeo) — can't download, just open
+    const btn = document.createElement('button');
+    btn.className = 'btn-download btn-quick';
+    btn.title = 'Opens in new tab — embedded videos cannot be downloaded directly';
+    btn.innerHTML = `
+      <svg class="download-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5">
+        <path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"></path>
+        <polyline points="15 3 21 3 21 9"></polyline>
+        <line x1="10" y1="14" x2="21" y2="3"></line>
+      </svg>
+      <span class="btn-label">Open</span>
+    `;
+    btn.addEventListener('click', () => {
+      fullDownloadVideo(video.id);
+      btn.disabled = true;
+      btn.querySelector('.btn-label')!.textContent = 'Opened';
+    });
+    btnContainer.appendChild(btn);
   } else {
     // Non-HLS: single Save button
     const btn = document.createElement('button');
