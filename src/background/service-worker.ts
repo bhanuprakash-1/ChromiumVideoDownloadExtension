@@ -300,6 +300,15 @@ async function handleMessage(
       return { success: true };
     }
 
+    case MessageType.DOWNLOAD_VIDEO_QUICK: {
+      const msg = message as DownloadVideoMessage;
+      const videos = await getVideosForTab(msg.payload.tabId);
+      const video = videos.find(v => v.id === msg.payload.videoId);
+      if (!video) return { success: false, error: 'Video not found' };
+      await quickDownloadVideo(video);
+      return { success: true };
+    }
+
     case MessageType.DOWNLOAD_ALL: {
       const msg = message as DownloadAllMessage;
       const videos = await getVideosForTab(msg.payload.tabId);
@@ -341,8 +350,6 @@ async function downloadVideo(video: DetectedVideo): Promise<void> {
     } else if (video.sourceType === VideoSourceType.BLOB) {
       await downloadBlobVideo(video, filename);
     } else if (video.sourceType === VideoSourceType.EMBEDDED) {
-      // Embedded videos (YouTube, Vimeo) can't be downloaded directly —
-      // open the embed page so the user can use the platform's own download option
       console.log('[VideoDownloader] Embedded video — opening URL:', video.url);
       await chrome.tabs.create({ url: video.url });
       broadcastError(video.id, 'Opened in new tab — use the site\'s own download option');
@@ -358,6 +365,51 @@ async function downloadVideo(video: DetectedVideo): Promise<void> {
     broadcastComplete(video.id);
   } catch (err) {
     console.error('[VideoDownloader] Download failed:', err, video.url);
+    broadcastError(video.id, String(err));
+  }
+}
+
+/**
+ * Quick download — saves the m3u8 playlist file directly.
+ * Small file (few KB), plays in VLC while online (streams from server).
+ * Not a permanent offline download.
+ */
+async function quickDownloadVideo(video: DetectedVideo): Promise<void> {
+  const rawTitle = (video.title || 'video').replace(/\.(mp4|webm|ogg|m3u8|mpd|ts|m4s|html?)$/i, '');
+  const filename = sanitizeFilename(rawTitle);
+
+  try {
+    if (video.sourceType === VideoSourceType.HLS) {
+      // For HLS master playlists, resolve to the best variant playlist first
+      const referer = getRefererForUrl(video.url);
+      const response = await fetchWithHeaders(video.url, referer);
+      const content = await response.text();
+
+      if (content.includes('#EXT-X-STREAM-INF:')) {
+        // Master playlist — get the best variant URL
+        const variants = parseHlsVariants(content, video.url);
+        if (variants.length > 0) {
+          await chrome.downloads.download({
+            url: variants[0].url,
+            filename: `${filename}.m3u8`,
+            saveAs: true,
+          });
+          broadcastComplete(video.id);
+          return;
+        }
+      }
+    }
+
+    // For everything else, just save the URL directly
+    const ext = video.sourceType === VideoSourceType.HLS ? 'm3u8' : getFileExtension(video.format);
+    await chrome.downloads.download({
+      url: video.url,
+      filename: `${filename}.${ext}`,
+      saveAs: true,
+    });
+    broadcastComplete(video.id);
+  } catch (err) {
+    console.error('[VideoDownloader] Quick download failed:', err);
     broadcastError(video.id, String(err));
   }
 }

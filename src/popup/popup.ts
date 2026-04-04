@@ -170,30 +170,76 @@ function createVideoCard(video: DetectedVideo): HTMLDivElement {
   progressContainer.appendChild(progressText);
   info.appendChild(progressContainer);
 
-  // Download button
-  const btn = document.createElement('button');
-  btn.className = 'btn-download';
-  btn.dataset.videoId = video.id;
-  btn.innerHTML = `
-    <svg class="download-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5">
-      <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"></path>
-      <polyline points="7 10 12 15 17 10"></polyline>
-      <line x1="12" y1="15" x2="12" y2="3"></line>
-    </svg>
-    <span class="btn-label">Save</span>
-  `;
-  btn.addEventListener('click', () => {
-    downloadVideo(video.id);
-    // Immediately show downloading state
-    btn.disabled = true;
-    btn.classList.add('downloading');
-    btn.querySelector('.btn-label')!.textContent = '...';
-    progressContainer.style.display = 'block';
-    downloadingCards.set(video.id, card);
-  });
+  // Button container
+  const btnContainer = document.createElement('div');
+  btnContainer.className = 'btn-container';
+
+  if (video.sourceType === VideoSourceType.HLS || video.sourceType === VideoSourceType.BLOB) {
+    // HLS/Blob: show two options — Quick Save and Full Download
+    const btnQuick = document.createElement('button');
+    btnQuick.className = 'btn-download btn-quick';
+    btnQuick.title = 'Quick Save — small playlist file, streams in VLC (needs internet)';
+    btnQuick.innerHTML = `
+      <svg class="download-icon" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.5">
+        <polygon points="5 3 19 12 5 21 5 3"></polygon>
+      </svg>
+      <span class="btn-label">Quick</span>
+    `;
+    btnQuick.addEventListener('click', () => {
+      quickDownloadVideo(video.id);
+      btnQuick.disabled = true;
+      btnQuick.querySelector('.btn-label')!.textContent = '...';
+    });
+
+    const btnFull = document.createElement('button');
+    btnFull.className = 'btn-download btn-full';
+    btnFull.title = 'Full Download — downloads all segments, works offline (takes time)';
+    btnFull.innerHTML = `
+      <svg class="download-icon" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.5">
+        <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"></path>
+        <polyline points="7 10 12 15 17 10"></polyline>
+        <line x1="12" y1="15" x2="12" y2="3"></line>
+      </svg>
+      <span class="btn-label">Full</span>
+    `;
+    btnFull.addEventListener('click', () => {
+      fullDownloadVideo(video.id);
+      btnFull.disabled = true;
+      btnFull.classList.add('downloading');
+      btnFull.querySelector('.btn-label')!.textContent = '...';
+      btnQuick.disabled = true;
+      progressContainer.style.display = 'block';
+      downloadingCards.set(video.id, card);
+    });
+
+    btnContainer.appendChild(btnQuick);
+    btnContainer.appendChild(btnFull);
+  } else {
+    // Non-HLS: single Save button
+    const btn = document.createElement('button');
+    btn.className = 'btn-download';
+    btn.dataset.videoId = video.id;
+    btn.innerHTML = `
+      <svg class="download-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5">
+        <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"></path>
+        <polyline points="7 10 12 15 17 10"></polyline>
+        <line x1="12" y1="15" x2="12" y2="3"></line>
+      </svg>
+      <span class="btn-label">Save</span>
+    `;
+    btn.addEventListener('click', () => {
+      fullDownloadVideo(video.id);
+      btn.disabled = true;
+      btn.classList.add('downloading');
+      btn.querySelector('.btn-label')!.textContent = '...';
+      progressContainer.style.display = 'block';
+      downloadingCards.set(video.id, card);
+    });
+    btnContainer.appendChild(btn);
+  }
 
   card.appendChild(info);
-  card.appendChild(btn);
+  card.appendChild(btnContainer);
 
   return card;
 }
@@ -286,14 +332,25 @@ function updateCardError(videoId: string, error: string): void {
 
 // ─── Actions ─────────────────────────────────────────────────────────────────
 
-async function downloadVideo(videoId: string): Promise<void> {
+async function fullDownloadVideo(videoId: string): Promise<void> {
   try {
     await chrome.runtime.sendMessage({
       type: MessageType.DOWNLOAD_VIDEO,
       payload: { videoId, tabId: currentTabId },
     });
   } catch (err) {
-    console.error('[VideoDownloader Popup] Download error:', err);
+    console.error('[VideoDownloader Popup] Full download error:', err);
+  }
+}
+
+async function quickDownloadVideo(videoId: string): Promise<void> {
+  try {
+    await chrome.runtime.sendMessage({
+      type: MessageType.DOWNLOAD_VIDEO_QUICK,
+      payload: { videoId, tabId: currentTabId },
+    });
+  } catch (err) {
+    console.error('[VideoDownloader Popup] Quick download error:', err);
   }
 }
 

@@ -194,20 +194,39 @@ body {
   border: none;
   color: white;
   cursor: pointer;
-  padding: 6px 12px;
+  padding: 6px 10px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 500;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   transition: all 0.15s;
-  min-width: 60px;
+  min-width: 52px;
   justify-content: center;
 }
 
+.btn-container {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.btn-quick {
+  background: var(--badge-bg);
+}
+
+.btn-quick:hover {
+  background: #6b44a0;
+}
+
+.btn-full {
+  background: var(--accent);
+}
+
 .btn-download:hover {
-  background: var(--accent-hover);
+  filter: brightness(1.15);
   transform: translateY(-1px);
 }
 

@@ -17,6 +17,7 @@ export enum MessageType {
 
   // Popup → Background
   DOWNLOAD_VIDEO = 'DOWNLOAD_VIDEO',
+  DOWNLOAD_VIDEO_QUICK = 'DOWNLOAD_VIDEO_QUICK',
   DOWNLOAD_ALL = 'DOWNLOAD_ALL',
 
   // Injected → Content (via postMessage)
