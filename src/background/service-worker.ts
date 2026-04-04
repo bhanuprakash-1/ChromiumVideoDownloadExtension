@@ -579,28 +579,22 @@ async function downloadHlsSegments(playlistUrl: string, filename: string, refere
     sizeMb: Math.round(totalSize / 1024 / 1024 * 10) / 10,
   });
 
-  // Use URL.createObjectURL — works in Chrome service workers and handles any file size.
-  // Unlike data URLs, this creates a reference with zero copy overhead.
-  const blob = new Blob(validChunks, { type: 'video/mp2t' });
-  const blobUrl = URL.createObjectURL(blob);
+  // URL.createObjectURL is NOT available in service workers.
+  // Use the offscreen document which has full DOM APIs.
+  console.log('[VideoDownloader] Sending to offscreen document for download...', (totalSize / 1024 / 1024).toFixed(1), 'MB');
+  await downloadViaOffscreen(validChunks, `${filename}.mp4`, 'video/mp2t');
+}
 
-  console.log('[VideoDownloader] Starting download via blob URL...', (totalSize / 1024 / 1024).toFixed(1), 'MB');
-
+async function ensureOffscreenDocument(): Promise<void> {
   try {
-    await chrome.downloads.download({
-      url: blobUrl,
-      filename: `${filename}.mp4`,
-      saveAs: true,
+    await chrome.offscreen.createDocument({
+      url: 'offscreen.html',
+      reasons: ['BLOBS' as any],
+      justification: 'Creating blob URL for large video download',
     });
-    console.log('[VideoDownloader] Download initiated successfully!');
-  } catch (err) {
-    console.error('[VideoDownloader] Blob URL download failed, trying offscreen approach:', err);
-    // Fallback: use offscreen document for blob URL creation
-    await downloadViaOffscreen(validChunks, `${filename}.mp4`, 'video/mp2t');
+  } catch {
+    // Already exists — that's fine
   }
-
-  // Revoke blob URL after a long delay (download may take time to start)
-  setTimeout(() => URL.revokeObjectURL(blobUrl), 300000);
 }
 
 async function downloadViaOffscreen(
@@ -608,29 +602,60 @@ async function downloadViaOffscreen(
   filename: string,
   mimeType: string,
 ): Promise<void> {
-  // Create offscreen document if not already exists
-  try {
-    await chrome.offscreen.createDocument({
-      url: 'offscreen.html',
-      reasons: [chrome.offscreen.Reason.BLOBS as any],
-      justification: 'Creating blob URL for large video download',
+  await ensureOffscreenDocument();
+
+  // Stream chunks to offscreen document via a port connection.
+  // Message passing has size limits, so we send chunks in batches.
+  return new Promise<void>((resolve, reject) => {
+    const port = chrome.runtime.connect({ name: 'download-stream' });
+    let chunkIndex = 0;
+    const BATCH_SIZE = 5; // Send 5 chunks per message
+
+    port.onMessage.addListener((msg: { type: string; error?: string }) => {
+      if (msg.type === 'READY') {
+        sendNextBatch();
+      } else if (msg.type === 'CHUNK_ACK') {
+        sendNextBatch();
+      } else if (msg.type === 'DOWNLOAD_STARTED') {
+        console.log('[VideoDownloader] Offscreen download started!');
+        resolve();
+      } else if (msg.type === 'ERROR') {
+        console.error('[VideoDownloader] Offscreen error:', msg.error);
+        reject(new Error(msg.error));
+      }
     });
-  } catch {
-    // Already exists — that's fine
-  }
 
-  // Serialize chunks for message passing (in smaller batches to avoid message size limits)
-  // For very large files, we send chunk references via shared array buffers
-  const serializedChunks = chunks.map(c => Array.from(new Uint8Array(c)));
+    port.onDisconnect.addListener(() => {
+      if (chunkIndex < chunks.length) {
+        reject(new Error('Offscreen document disconnected'));
+      }
+    });
 
-  const response = await chrome.runtime.sendMessage({
-    type: 'CREATE_BLOB_DOWNLOAD',
-    payload: { chunks: serializedChunks, mimeType, filename },
+    function sendNextBatch(): void {
+      if (chunkIndex >= chunks.length) {
+        // All chunks sent — tell offscreen to finalize and download
+        port.postMessage({
+          type: 'FINALIZE',
+          filename,
+          mimeType,
+        });
+        return;
+      }
+
+      const batch: number[][] = [];
+      const end = Math.min(chunkIndex + BATCH_SIZE, chunks.length);
+      for (let i = chunkIndex; i < end; i++) {
+        batch.push(Array.from(new Uint8Array(chunks[i])));
+      }
+      chunkIndex = end;
+
+      port.postMessage({
+        type: 'CHUNKS',
+        data: batch,
+        progress: Math.round((chunkIndex / chunks.length) * 100),
+      });
+    }
   });
-
-  if (response?.error) {
-    throw new Error(response.error);
-  }
 }
 
 async function downloadBlobVideo(video: DetectedVideo, filename: string): Promise<void> {
