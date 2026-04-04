@@ -635,38 +635,57 @@ async function downloadHlsSegments(playlistUrl: string, filename: string, refere
     sizeMb: Math.round(totalSize / 1024 / 1024 * 10) / 10,
   });
 
-  // Merge all chunks into a single array for base64 encoding
-  console.log('[VideoDownloader] Merging chunks...');
-  const merged = new Uint8Array(totalSize);
-  let offset = 0;
-  for (const chunk of validChunks) {
-    merged.set(new Uint8Array(chunk), offset);
-    offset += chunk.byteLength;
-  }
-
-  // Convert to base64 data URL — this is the proven approach that works in service workers.
-  // URL.createObjectURL does NOT work in service workers.
-  console.log('[VideoDownloader] Encoding to base64...');
-  const base64 = arrayBufferToBase64(merged);
-  const dataUrl = `data:video/mp2t;base64,${base64}`;
-
-  console.log('[VideoDownloader] Starting download...', (totalSize / 1024 / 1024).toFixed(1), 'MB');
-  await chrome.downloads.download({
-    url: dataUrl,
-    filename: `${filename}.ts`,
-    saveAs: true,
-  });
+  // Service workers cannot use URL.createObjectURL and base64 encoding
+  // crashes on files > ~500MB (RangeError: Invalid string length).
+  // Delegate blob creation + download to the offscreen document.
+  console.log('[VideoDownloader] Sending data to offscreen document for save...');
+  await saveViaOffscreen(validChunks, `${filename}.ts`, 'video/mp2t');
   console.log('[VideoDownloader] Download initiated!');
 }
 
-function arrayBufferToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const chunkSize = 8192;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
-    binary += String.fromCharCode(...chunk);
+async function ensureOffscreenDocument(): Promise<void> {
+  try {
+    await chrome.offscreen.createDocument({
+      url: 'offscreen.html',
+      reasons: ['BLOBS' as any],
+      justification: 'Creating blob URL for large video download',
+    });
+  } catch {
+    // Already exists
   }
-  return btoa(binary);
+}
+
+async function saveViaOffscreen(
+  chunks: ArrayBuffer[],
+  filename: string,
+  mimeType: string,
+): Promise<void> {
+  await ensureOffscreenDocument();
+
+  // Send chunk data to offscreen document via message passing.
+  // Each chunk is ~1MB (a video segment), so we send them in batches.
+  // The offscreen document accumulates them and creates a Blob for download.
+  const BATCH = 50; // 50 segments per message (~50MB)
+  const totalBatches = Math.ceil(chunks.length / BATCH);
+
+  for (let i = 0; i < chunks.length; i += BATCH) {
+    const batchChunks = chunks.slice(i, i + BATCH);
+    // Convert ArrayBuffer to regular arrays for structured clone
+    const serialized = batchChunks.map(c => Array.from(new Uint8Array(c)));
+
+    await chrome.runtime.sendMessage({
+      type: 'OFFSCREEN_ADD_CHUNKS',
+      payload: { chunks: serialized },
+    });
+
+    console.log(`[VideoDownloader] Sent batch ${Math.floor(i / BATCH) + 1}/${totalBatches}`);
+  }
+
+  // Tell offscreen document to finalize and trigger download
+  await chrome.runtime.sendMessage({
+    type: 'OFFSCREEN_SAVE',
+    payload: { filename, mimeType },
+  });
 }
 
 async function downloadBlobVideo(video: DetectedVideo, filename: string): Promise<void> {
