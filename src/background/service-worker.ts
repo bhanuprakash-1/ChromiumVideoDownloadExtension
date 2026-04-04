@@ -341,8 +341,12 @@ async function downloadVideo(video: DetectedVideo): Promise<void> {
     } else if (video.sourceType === VideoSourceType.BLOB) {
       await downloadBlobVideo(video, filename);
     } else if (video.sourceType === VideoSourceType.EMBEDDED) {
+      // Embedded videos (YouTube, Vimeo) can't be downloaded directly —
+      // open the embed page so the user can use the platform's own download option
       console.log('[VideoDownloader] Embedded video — opening URL:', video.url);
       await chrome.tabs.create({ url: video.url });
+      broadcastError(video.id, 'Opened in new tab — use the site\'s own download option');
+      return;
     } else {
       const extension = getFileExtension(video.format);
       await chrome.downloads.download({
@@ -579,83 +583,38 @@ async function downloadHlsSegments(playlistUrl: string, filename: string, refere
     sizeMb: Math.round(totalSize / 1024 / 1024 * 10) / 10,
   });
 
-  // URL.createObjectURL is NOT available in service workers.
-  // Use the offscreen document which has full DOM APIs.
-  console.log('[VideoDownloader] Sending to offscreen document for download...', (totalSize / 1024 / 1024).toFixed(1), 'MB');
-  await downloadViaOffscreen(validChunks, `${filename}.mp4`, 'video/mp2t');
-}
-
-async function ensureOffscreenDocument(): Promise<void> {
-  try {
-    await chrome.offscreen.createDocument({
-      url: 'offscreen.html',
-      reasons: ['BLOBS' as any],
-      justification: 'Creating blob URL for large video download',
-    });
-  } catch {
-    // Already exists — that's fine
+  // Merge all chunks into a single array for base64 encoding
+  console.log('[VideoDownloader] Merging chunks...');
+  const merged = new Uint8Array(totalSize);
+  let offset = 0;
+  for (const chunk of validChunks) {
+    merged.set(new Uint8Array(chunk), offset);
+    offset += chunk.byteLength;
   }
+
+  // Convert to base64 data URL — this is the proven approach that works in service workers.
+  // URL.createObjectURL does NOT work in service workers.
+  console.log('[VideoDownloader] Encoding to base64...');
+  const base64 = arrayBufferToBase64(merged);
+  const dataUrl = `data:video/mp2t;base64,${base64}`;
+
+  console.log('[VideoDownloader] Starting download...', (totalSize / 1024 / 1024).toFixed(1), 'MB');
+  await chrome.downloads.download({
+    url: dataUrl,
+    filename: `${filename}.ts`,
+    saveAs: true,
+  });
+  console.log('[VideoDownloader] Download initiated!');
 }
 
-async function downloadViaOffscreen(
-  chunks: ArrayBuffer[],
-  filename: string,
-  mimeType: string,
-): Promise<void> {
-  await ensureOffscreenDocument();
-
-  // Stream chunks to offscreen document via a port connection.
-  // Message passing has size limits, so we send chunks in batches.
-  return new Promise<void>((resolve, reject) => {
-    const port = chrome.runtime.connect({ name: 'download-stream' });
-    let chunkIndex = 0;
-    const BATCH_SIZE = 5; // Send 5 chunks per message
-
-    port.onMessage.addListener((msg: { type: string; error?: string }) => {
-      if (msg.type === 'READY') {
-        sendNextBatch();
-      } else if (msg.type === 'CHUNK_ACK') {
-        sendNextBatch();
-      } else if (msg.type === 'DOWNLOAD_STARTED') {
-        console.log('[VideoDownloader] Offscreen download started!');
-        resolve();
-      } else if (msg.type === 'ERROR') {
-        console.error('[VideoDownloader] Offscreen error:', msg.error);
-        reject(new Error(msg.error));
-      }
-    });
-
-    port.onDisconnect.addListener(() => {
-      if (chunkIndex < chunks.length) {
-        reject(new Error('Offscreen document disconnected'));
-      }
-    });
-
-    function sendNextBatch(): void {
-      if (chunkIndex >= chunks.length) {
-        // All chunks sent — tell offscreen to finalize and download
-        port.postMessage({
-          type: 'FINALIZE',
-          filename,
-          mimeType,
-        });
-        return;
-      }
-
-      const batch: number[][] = [];
-      const end = Math.min(chunkIndex + BATCH_SIZE, chunks.length);
-      for (let i = chunkIndex; i < end; i++) {
-        batch.push(Array.from(new Uint8Array(chunks[i])));
-      }
-      chunkIndex = end;
-
-      port.postMessage({
-        type: 'CHUNKS',
-        data: batch,
-        progress: Math.round((chunkIndex / chunks.length) * 100),
-      });
-    }
-  });
+function arrayBufferToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 8192;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
 }
 
 async function downloadBlobVideo(video: DetectedVideo, filename: string): Promise<void> {
