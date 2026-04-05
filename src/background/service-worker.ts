@@ -80,6 +80,45 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+// ─── IndexedDB for large file transfer to offscreen document ─────────────────
+// Service workers can't use URL.createObjectURL and chrome.runtime.sendMessage
+// has a 64MiB limit. IndexedDB is shared between SW and offscreen document,
+// so we store segments there and let the offscreen doc read + save them.
+
+const CHUNK_DB_NAME = 'VideoDownloaderChunks';
+const CHUNK_STORE_NAME = 'segments';
+
+function openChunkDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(CHUNK_DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains(CHUNK_STORE_NAME)) {
+        req.result.createObjectStore(CHUNK_STORE_NAME);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function storeChunk(db: IDBDatabase, key: number, data: ArrayBuffer): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(CHUNK_STORE_NAME, 'readwrite');
+    tx.objectStore(CHUNK_STORE_NAME).put(data, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function clearChunkDB(db: IDBDatabase): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(CHUNK_STORE_NAME, 'readwrite');
+    tx.objectStore(CHUNK_STORE_NAME).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 function broadcastProgress(progress: DownloadProgress): void {
   chrome.runtime.sendMessage({
     type: MessageType.DOWNLOAD_PROGRESS,
@@ -542,11 +581,18 @@ async function downloadHlsSegments(playlistUrl: string, filename: string, refere
   });
 
   // Download segments with retry + backoff to avoid 429 rate limiting.
+  // Each segment is stored in IndexedDB immediately after download to:
+  //   1. Reduce memory pressure (no giant in-memory array)
+  //   2. Transfer data to offscreen doc without 64MiB sendMessage limit
   const BATCH_SIZE = 2;
   const MAX_RETRIES = 4;
-  const chunks: (ArrayBuffer | null)[] = new Array(segmentUrls.length).fill(null);
   let completed = 0;
   let failed = 0;
+  let totalSize = 0;
+  const validIndices: number[] = [];
+
+  const db = await openChunkDB();
+  await clearChunkDB(db);
 
   async function downloadSegment(index: number): Promise<void> {
     const url = segmentUrls[index];
@@ -572,20 +618,21 @@ async function downloadHlsSegments(playlistUrl: string, filename: string, refere
           return;
         }
 
-        chunks[index] = await resp.arrayBuffer();
+        const data = await resp.arrayBuffer();
+        await storeChunk(db, index, data);
+        validIndices.push(index);
+        totalSize += data.byteLength;
         completed++;
 
-        // Broadcast progress every 10 segments
         if (completed % 10 === 0 || completed === segmentUrls.length) {
           const pct = Math.round((completed / segmentUrls.length) * 100);
-          const downloadedSize = chunks.reduce((sum, c) => sum + (c?.byteLength ?? 0), 0);
           broadcastProgress({
             videoId, status: DownloadStatus.DOWNLOADING_SEGMENTS,
             percent: pct, downloaded: completed, total: segmentUrls.length, failed,
-            sizeMb: Math.round(downloadedSize / 1024 / 1024 * 10) / 10,
+            sizeMb: Math.round(totalSize / 1024 / 1024 * 10) / 10,
           });
         }
-        return; // Success
+        return;
       } catch (err) {
         if (attempt < MAX_RETRIES) {
           await sleep(1000 * (attempt + 1));
@@ -597,49 +644,39 @@ async function downloadHlsSegments(playlistUrl: string, filename: string, refere
     }
   }
 
-  // Process in small batches with a small delay between batches
   for (let i = 0; i < segmentUrls.length; i += BATCH_SIZE) {
     const batch = [];
     for (let j = i; j < Math.min(i + BATCH_SIZE, segmentUrls.length); j++) {
       batch.push(downloadSegment(j));
     }
     await Promise.all(batch);
-
-    // Small delay between batches to stay under rate limits
     if (i + BATCH_SIZE < segmentUrls.length) {
       await sleep(100);
     }
   }
 
-  // Filter out failed segments (keep order)
-  const validChunks = chunks.filter((c): c is ArrayBuffer => c !== null);
-
-  if (validChunks.length === 0) {
+  if (validIndices.length === 0) {
+    db.close();
     throw new Error(`All ${segmentUrls.length} segments failed to download`);
   }
 
-  const successRate = Math.round((validChunks.length / segmentUrls.length) * 100);
-  console.log(`[VideoDownloader] Downloaded ${validChunks.length}/${segmentUrls.length} (${successRate}%) segments. Merging...`);
+  validIndices.sort((a, b) => a - b);
+  const successRate = Math.round((validIndices.length / segmentUrls.length) * 100);
+  console.log(`[VideoDownloader] Downloaded ${validIndices.length}/${segmentUrls.length} (${successRate}%). Total: ${(totalSize / 1024 / 1024).toFixed(1)} MB`);
 
   if (successRate < 80) {
-    console.warn('[VideoDownloader] Warning: Only got', successRate + '% of segments. Video may have gaps.');
+    console.warn('[VideoDownloader] Warning: Only got', successRate + '% of segments.');
   }
-
-  // No need to merge into a single array — Blob constructor accepts an array of ArrayBuffers
-  const totalSize = validChunks.reduce((sum, c) => sum + c.byteLength, 0);
-  console.log('[VideoDownloader] Total size:', (totalSize / 1024 / 1024).toFixed(1), 'MB');
 
   broadcastProgress({
     videoId, status: DownloadStatus.SAVING,
-    percent: 98, downloaded: validChunks.length, total: segmentUrls.length, failed,
+    percent: 98, downloaded: validIndices.length, total: segmentUrls.length, failed,
     sizeMb: Math.round(totalSize / 1024 / 1024 * 10) / 10,
   });
 
-  // Service workers cannot use URL.createObjectURL and base64 encoding
-  // crashes on files > ~500MB (RangeError: Invalid string length).
-  // Delegate blob creation + download to the offscreen document.
-  console.log('[VideoDownloader] Sending data to offscreen document for save...');
-  await saveViaOffscreen(validChunks, `${filename}.ts`, 'video/mp2t');
+  // Offscreen document reads segments directly from IndexedDB — no message size limits
+  await saveViaOffscreen(validIndices, `${filename}.ts`, 'video/mp2t');
+  db.close();
   console.log('[VideoDownloader] Download initiated!');
 }
 
@@ -656,37 +693,32 @@ async function ensureOffscreenDocument(): Promise<void> {
 }
 
 async function saveViaOffscreen(
-  chunks: ArrayBuffer[],
+  validIndices: number[],
   filename: string,
   mimeType: string,
 ): Promise<void> {
   await ensureOffscreenDocument();
 
-  // chrome.runtime.sendMessage has a 64MiB limit per message.
-  // Each segment is ~1MB raw, but Array<number> serialization is ~8x larger.
-  // Send 3 segments per message to stay well under the limit.
-  const BATCH = 3;
-  const totalBatches = Math.ceil(chunks.length / BATCH);
+  // Offscreen document reads segments from IndexedDB, creates Blob + URL,
+  // and returns the blob URL. We call chrome.downloads here (service worker
+  // has the downloads API; offscreen documents do not).
+  console.log(`[VideoDownloader] Requesting offscreen blob: ${validIndices.length} segments → ${filename}`);
+  const response = await chrome.runtime.sendMessage({
+    type: 'OFFSCREEN_SAVE_FROM_IDB',
+    payload: { indices: validIndices, filename, mimeType },
+  });
 
-  for (let i = 0; i < chunks.length; i += BATCH) {
-    const batchChunks = chunks.slice(i, i + BATCH);
-    const serialized = batchChunks.map(c => Array.from(new Uint8Array(c)));
-
-    await chrome.runtime.sendMessage({
-      type: 'OFFSCREEN_ADD_CHUNKS',
-      payload: { chunks: serialized },
-    });
-
-    if ((Math.floor(i / BATCH) + 1) % 20 === 0 || i + BATCH >= chunks.length) {
-      console.log(`[VideoDownloader] Sent batch ${Math.floor(i / BATCH) + 1}/${totalBatches}`);
-    }
+  if (!response?.success || !response?.blobUrl) {
+    throw new Error(response?.error ?? 'Offscreen document failed to create blob');
   }
 
-  // Tell offscreen document to finalize and trigger download
-  await chrome.runtime.sendMessage({
-    type: 'OFFSCREEN_SAVE',
-    payload: { filename, mimeType },
+  console.log(`[VideoDownloader] Got blob URL (${response.blobSizeMb} MB). Triggering download...`);
+  await chrome.downloads.download({
+    url: response.blobUrl,
+    filename,
+    saveAs: true,
   });
+  console.log(`[VideoDownloader] Download triggered for: ${filename}`);
 }
 
 async function downloadBlobVideo(video: DetectedVideo, filename: string): Promise<void> {
