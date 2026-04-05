@@ -759,6 +759,7 @@ async function downloadBlobVideo(video: DetectedVideo, filename: string): Promis
   }
 
   console.error('[VideoDownloader] Could not download blob — no fallback available');
+  throw new Error('This video cannot be downloaded (no HLS stream found)');
 }
 
 function sanitizeFilename(name: string): string {

@@ -65,12 +65,66 @@ async function loadVideos(): Promise<void> {
     if (!videos || videos.length === 0) {
       showEmpty();
     } else {
-      showVideos(videos);
+      const filtered = filterVideos(videos);
+      if (filtered.length === 0) {
+        showEmpty();
+      } else {
+        showVideos(filtered);
+      }
     }
   } catch (err) {
     console.error('[VideoDownloader Popup] Load error:', err);
     showEmpty();
   }
+}
+
+// ─── Smart Video Filtering ───────────────────────────────────────────────────
+// Deduplicates and simplifies the video list for end users:
+// - If HLS master exists, hide variant playlists and blob entries (they're the same video)
+// - If only blob exists on YouTube/Vimeo, filter it out (can't download DRM content)
+// - Uses the page title (from blob) as a friendly name for HLS entries
+
+function filterVideos(videos: DetectedVideo[]): DetectedVideo[] {
+  const hlsVideos = videos.filter(v => v.sourceType === VideoSourceType.HLS);
+  const blobVideos = videos.filter(v => v.sourceType === VideoSourceType.BLOB);
+  const otherVideos = videos.filter(v =>
+    v.sourceType !== VideoSourceType.HLS && v.sourceType !== VideoSourceType.BLOB
+  );
+
+  const result: DetectedVideo[] = [];
+
+  if (hlsVideos.length > 0) {
+    // Pick the best HLS entry — prefer master playlist
+    const master = hlsVideos.find(v =>
+      v.url.toLowerCase().includes('master')
+    ) ?? hlsVideos[0];
+
+    // Use the page title from blob entry if more user-friendly than "master.m3u8"
+    const friendlyBlob = blobVideos.find(b =>
+      b.title && !b.title.includes('.m3u8') && b.title !== 'Blob Video'
+    );
+    if (friendlyBlob) {
+      result.push({ ...master, title: friendlyBlob.title });
+    } else {
+      result.push(master);
+    }
+    // Blob entries are redundant (blob download falls back to HLS anyway)
+    // Sub-playlists (index.m3u8) are redundant when master exists
+  } else if (blobVideos.length > 0) {
+    // No HLS — show blob entries, but filter out unsupported sources
+    for (const blob of blobVideos) {
+      const page = (blob.pageUrl ?? '').toLowerCase();
+      if (page.includes('youtube.com') || page.includes('youtu.be') || page.includes('vimeo.com')) {
+        // YouTube/Vimeo use DRM — can't download blobs
+        continue;
+      }
+      result.push(blob);
+    }
+  }
+
+  // Keep direct and embedded videos as-is
+  result.push(...otherVideos);
+  return result;
 }
 
 // ─── UI States ───────────────────────────────────────────────────────────────
