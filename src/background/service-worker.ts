@@ -662,15 +662,14 @@ async function saveViaOffscreen(
 ): Promise<void> {
   await ensureOffscreenDocument();
 
-  // Send chunk data to offscreen document via message passing.
-  // Each chunk is ~1MB (a video segment), so we send them in batches.
-  // The offscreen document accumulates them and creates a Blob for download.
-  const BATCH = 50; // 50 segments per message (~50MB)
+  // chrome.runtime.sendMessage has a 64MiB limit per message.
+  // Each segment is ~1MB raw, but Array<number> serialization is ~8x larger.
+  // Send 3 segments per message to stay well under the limit.
+  const BATCH = 3;
   const totalBatches = Math.ceil(chunks.length / BATCH);
 
   for (let i = 0; i < chunks.length; i += BATCH) {
     const batchChunks = chunks.slice(i, i + BATCH);
-    // Convert ArrayBuffer to regular arrays for structured clone
     const serialized = batchChunks.map(c => Array.from(new Uint8Array(c)));
 
     await chrome.runtime.sendMessage({
@@ -678,7 +677,9 @@ async function saveViaOffscreen(
       payload: { chunks: serialized },
     });
 
-    console.log(`[VideoDownloader] Sent batch ${Math.floor(i / BATCH) + 1}/${totalBatches}`);
+    if ((Math.floor(i / BATCH) + 1) % 20 === 0 || i + BATCH >= chunks.length) {
+      console.log(`[VideoDownloader] Sent batch ${Math.floor(i / BATCH) + 1}/${totalBatches}`);
+    }
   }
 
   // Tell offscreen document to finalize and trigger download
