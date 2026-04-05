@@ -122,12 +122,39 @@ E2E tests use Playwright via MCP server (`.vscode/mcp.json`). Test files live in
 - `blob:` URLs are origin-scoped — the background service worker CANNOT download them directly
 - Solution: Send `CAPTURE_BLOB` message to the content script (same origin), which reads the blob via `fetch()` → `FileReader.readAsDataURL()`, then returns the data URL for download
 - Fallback: If blob capture fails, try downloading the HLS stream detected on the same tab
+- YouTube/Vimeo blob URLs CANNOT be downloaded (DRM) — filter them out in popup
 
 ### HLS Stream Downloads
 - `.m3u8` files are playlists, not videos — downloading the m3u8 file alone is useless
 - Solution: Parse the m3u8 → fetch all `.ts` segments → concatenate into single file → download as `.ts`
 - Master playlists have variants (quality levels) → pick highest bandwidth variant first
 - The merged `.ts` file can be played in VLC or converted to `.mp4` with ffmpeg
+
+### Large File Downloads (>100MB) — Critical Architecture
+Service workers have severe limitations for large binary data:
+1. **`URL.createObjectURL` is NOT available** in service workers — TypeError at runtime
+2. **`btoa()` crashes on strings >500MB** — RangeError: Invalid string length
+3. **`chrome.runtime.sendMessage` has 64MiB limit** per message
+4. **`Array.from(new Uint8Array(buffer))` is ~8x larger** than raw data (each byte → 64-bit float)
+5. **`chrome.downloads` API is NOT available** in offscreen documents
+
+**Working Solution (IndexedDB + Offscreen Document):**
+1. Service worker downloads segments and stores each in IndexedDB immediately (key = segment index)
+2. Service worker sends a tiny metadata message to offscreen document (just an array of valid indices)
+3. Offscreen document reads segments from IndexedDB (shared origin), creates Blob + `URL.createObjectURL`
+4. Offscreen document returns the blob URL to the service worker via `sendResponse`
+5. Service worker calls `chrome.downloads.download({ url: blobUrl, saveAs: true })`
+
+This bypasses ALL size limits — IndexedDB handles GBs, messages contain only metadata (~few KB).
+
+### Video List Deduplication
+Streaming sites generate multiple entries for the same video:
+- `master.m3u8` (HLS master playlist)
+- `index.m3u8` (HLS variant playlist — sub-playlist of master)
+- Blob URL (the `<video>` element's source — falls back to HLS anyway)
+
+The popup filters these into ONE entry with the user-friendly page title.
+YouTube/Vimeo blob entries are hidden entirely (DRM, not downloadable).
 
 ### Embedded Players (YouTube, Vimeo)
 - Cannot extract direct video URLs from cross-origin iframes

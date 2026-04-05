@@ -80,3 +80,27 @@ chrome.downloads.download({
 | Permission denied | Add required permission to manifest.json |
 | Message not received | Ensure `return true` in async message handlers |
 | State lost | Service worker restarted — use storage API |
+| `URL.createObjectURL` undefined | NOT available in service workers — use offscreen document |
+| `chrome.downloads` undefined | NOT available in offscreen documents — call from service worker |
+| Message >64MiB | Use IndexedDB to transfer large data between SW and offscreen doc |
+| `btoa()` RangeError | String too large (>500MB) — use Blob API in offscreen document |
+| `Array.from(Uint8Array)` bloat | 8x size increase — use IndexedDB to pass raw ArrayBuffers instead |
+
+## Offscreen Document Pattern (for large files)
+
+Offscreen documents have DOM APIs but NOT `chrome.downloads`. Service workers have `chrome.downloads` but NOT `URL.createObjectURL`. The working pattern:
+
+```typescript
+// Service worker: store data in IndexedDB, send metadata to offscreen
+await chrome.runtime.sendMessage({
+  type: 'OFFSCREEN_SAVE_FROM_IDB',
+  payload: { indices: [0, 1, 2, ...], filename, mimeType }
+});
+// Offscreen response contains blob URL
+// Service worker then calls chrome.downloads.download({ url: blobUrl })
+
+// Offscreen document: read from IndexedDB, create blob URL, return it
+const blob = new Blob(parts, { type: mimeType });
+const blobUrl = URL.createObjectURL(blob);
+sendResponse({ success: true, blobUrl });
+```
